@@ -1,14 +1,15 @@
 :root {
-  --bg: #f5f0e8;
-  --card: #fbf8f2;
-  --ink: #2a2622;
-  --muted: #6f665c;
-  --line: #e2d9cb;
-  --accent: #2f4a3a;
-  --accent-ink: #f5f0e8;
-  --soft: #e8efe9;
-  --warn: #8a3b2e;
-  --warn-soft: #f6e6e1;
+  --bg: #f7f6f3;
+  --card: #fcfbf8;
+  --ink: #26272b;
+  --muted: #64656b;
+  --line: #e2e0da;
+  --accent: #e6c878;        /* light gold: buttons, highlights */
+  --accent-ink: #26272b;    /* dark gray text on gold */
+  --accent-strong: #8a6a1c; /* deeper gold for links and outlines (readable on light) */
+  --soft: #f8efd6;          /* pale gold panels */
+  --warn: #9a3b2c;
+  --warn-soft: #f7e7e2;
   --serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
   --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   --radius: 14px;
@@ -16,16 +17,17 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1c1a17;
-    --card: #25221e;
-    --ink: #ece6dc;
-    --muted: #a59b8e;
-    --line: #3a352f;
-    --accent: #8fb59c;
-    --accent-ink: #1c1a17;
-    --soft: #263029;
-    --warn: #e59a8a;
-    --warn-soft: #3a2622;
+    --bg: #1b1c1f;
+    --card: #24252a;
+    --ink: #ecebe7;
+    --muted: #a2a3a9;
+    --line: #36373d;
+    --accent: #e6c878;
+    --accent-ink: #1b1c1f;
+    --accent-strong: #e6c878;
+    --soft: #2d2a20;
+    --warn: #e8a08f;
+    --warn-soft: #3a2723;
   }
 }
 
@@ -89,7 +91,7 @@ textarea {
   padding: 18px;
 }
 input:focus, select:focus, textarea:focus, button:focus-visible, a:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--accent-strong);
   outline-offset: 2px;
 }
 
@@ -120,7 +122,7 @@ button:disabled { opacity: .55; cursor: default; }
 .seg button[aria-pressed='true'] { background: var(--accent); color: var(--accent-ink); }
 
 .toggle { display: flex; align-items: center; gap: 10px; font-weight: 500; }
-.toggle input { width: 20px; height: 20px; accent-color: var(--accent); }
+.toggle input { width: 20px; height: 20px; accent-color: var(--accent-strong); }
 
 .entry-list { list-style: none; padding: 0; margin: 0; }
 .entry-list li + li { margin-top: 10px; }
@@ -163,6 +165,6 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
 
 /* Hide the journal while the app is in the background (app switcher previews). */
 body.veiled main { visibility: hidden; }
-a { color: var(--accent); text-underline-offset: 3px; }
+a { color: var(--accent-strong); text-underline-offset: 3px; }
 a.btn { color: var(--ink); }
 a.btn.primary { color: var(--accent-ink); }
