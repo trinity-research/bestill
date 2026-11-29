@@ -168,3 +168,5 @@ body.veiled main { visibility: hidden; }
 a { color: var(--accent-strong); text-underline-offset: 3px; }
 a.btn { color: var(--ink); }
 a.btn.primary { color: var(--accent-ink); }
+
+.reflection .disclaimer { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: .82rem; }

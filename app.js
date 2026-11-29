@@ -671,8 +671,7 @@ VIEWS.entry = ({ id }) => {
       del,
     ),
     h('p', { class: 'small muted', style: 'margin-top:20px' },
-      `Lens: ${LENSES.find((l) => l.id === e.lens)?.label ?? '—'}${faith?.scripture ? ` · ${faith.label}` : ''}. `,
-      'Reflections are written by AI. They are a lens for thinking, not a word from God or a diagnosis.'),
+      `Lens: ${LENSES.find((l) => l.id === e.lens)?.label ?? '—'}${faith?.scripture ? ` · ${faith.label}` : ''}`),
   ];
 };
 
@@ -714,6 +713,8 @@ function renderReflection(r) {
   if (r.question) {
     sections.push(h('div', { class: 'section' }, h('div', { class: 'kicker' }, r.week ? 'To carry into next week' : 'To sit with'), h('p', { class: 'question' }, r.question)));
   }
+  sections.push(h('p', { class: 'small muted disclaimer' },
+    `Written by AI using only the words written here. This is a reflection, not medical, mental-health, or professional advice${r.passages?.length ? ', and not a word from God' : ''}.`));
   return h('div', { class: 'card reflection' }, sections);
 }
 
