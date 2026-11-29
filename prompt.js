@@ -7,34 +7,38 @@ export const MAX_ENTRY_CHARS = 6000;
 export const MAX_WEEK_ENTRIES = 30;
 export const MAX_WEEK_CHARS = 24000;
 
+// Output formats. They follow the strict structured-output rules shared by Anthropic, OpenAI and
+// OpenRouter: every field is required, objects set additionalProperties: false, and length limits
+// live in descriptions. Unused fields come back empty ("" or []), and cleanReflection drops them.
+const str = (description) => ({ type: 'string', description });
+
+const PASSAGE = {
+  type: 'object',
+  properties: {
+    reference: str('Exact citation, e.g. "Psalm 34:18".'),
+    quote: str('A short quote (under 25 words) from the named public-domain translation. Empty string if you are not sure of the exact wording.'),
+    translation: str('Which translation the quote is from, or "paraphrase". Empty string if no quote.'),
+    context: str('1-3 sentences: the passage in its setting, and why it may speak to this.'),
+  },
+  required: ['reference', 'quote', 'translation', 'context'],
+  additionalProperties: false,
+};
+
 const PASSAGES = {
   type: 'array',
-  maxItems: 2,
-  description: 'Scripture lens only. One or two passages.',
-  items: {
-    type: 'object',
-    properties: {
-      reference: { type: 'string', description: 'Exact citation, e.g. "Psalm 34:18".' },
-      quote: {
-        type: 'string',
-        description:
-          'A short quote (under 25 words) from the named public-domain translation. Leave empty if you are not sure of the exact wording.',
-      },
-      translation: { type: 'string', description: 'Which translation the quote is from, or "paraphrase".' },
-      context: { type: 'string', description: '1-3 sentences: the passage in its setting, and why it may speak to this.' },
-    },
-    required: ['reference', 'context'],
-  },
+  description: 'Scripture lens only: one or two passages (never more than two). Empty list when the lens excludes scripture or in crisis mode.',
+  items: PASSAGE,
 };
 
 const PSYCHOLOGY = {
   type: 'object',
-  description: 'Psychology lens only.',
+  description: 'Psychology lens only. Use empty strings when the lens excludes psychology or in crisis mode.',
   properties: {
-    concept: { type: 'string', description: 'The name of the idea, e.g. "Rumination".' },
-    explanation: { type: 'string', description: '2-3 plain sentences, tentative, no jargon.' },
+    concept: str('The name of the idea, e.g. "Rumination".'),
+    explanation: str('2-3 plain sentences, tentative, no jargon.'),
   },
   required: ['concept', 'explanation'],
+  additionalProperties: false,
 };
 
 const MODE = {
@@ -43,72 +47,66 @@ const MODE = {
   description: 'Use "crisis" if the writing suggests risk to the person or someone else. Otherwise "reflection".',
 };
 
-const CRISIS_MESSAGE = {
-  type: 'string',
-  description:
-    'Only in crisis mode: 2-4 warm, plain sentences that take them seriously and encourage reaching a real person now. No scripture, no interpretation.',
-};
+const CRISIS_MESSAGE = str(
+  'Only in crisis mode: 2-4 warm, plain sentences that take them seriously and encourage reaching a real person now. No scripture, no interpretation. Empty string in reflection mode.',
+);
 
-export const ENTRY_TOOL = {
-  name: 'share_reflection',
-  description: 'Return the reflection shown to the person in their journal.',
-  input_schema: {
+export const ENTRY_FORMAT = {
+  name: 'bestill_reflection',
+  schema: {
     type: 'object',
     properties: {
       mode: MODE,
       crisis_message: CRISIS_MESSAGE,
-      happening: { type: 'string', description: '2-4 sentences on what might be going on, tentative and warm. Not a diagnosis.' },
+      happening: str('2-4 sentences on what might be going on, tentative and warm. Not a diagnosis. Empty string in crisis mode.'),
       passages: PASSAGES,
       psychology: PSYCHOLOGY,
-      question: { type: 'string', description: 'One open question for them to sit with. Not advice in disguise.' },
+      question: str('One open question for them to sit with. Not advice in disguise. Empty string in crisis mode.'),
     },
-    required: ['mode'],
+    required: ['mode', 'crisis_message', 'happening', 'passages', 'psychology', 'question'],
+    additionalProperties: false,
   },
 };
 
-export const WEEK_TOOL = {
-  name: 'share_weekly_reflection',
-  description: 'Return the weekly reflection shown to the person in their journal.',
-  input_schema: {
+export const WEEK_FORMAT = {
+  name: 'bestill_weekly_reflection',
+  schema: {
     type: 'object',
     properties: {
       mode: MODE,
       crisis_message: CRISIS_MESSAGE,
-      week: {
-        type: 'string',
-        description:
-          '3-5 sentences on what ran through their week: the threads, shifts, and what they seem to be carrying. Refer to specific things they wrote. Tentative, not a diagnosis.',
-      },
+      week: str('3-5 sentences on what ran through their week: the threads, shifts, and what they seem to be carrying. Refer to specific things they wrote. Tentative, not a diagnosis. Empty string in crisis mode.'),
       passages: PASSAGES,
       psychology: PSYCHOLOGY,
       focus: {
         type: 'array',
-        maxItems: 2,
-        description: 'One or two things to focus on next week, grounded in what they wrote.',
+        description: 'One or two things to focus on next week (never more than two), grounded in what they wrote. Empty list in crisis mode.',
         items: {
           type: 'object',
           properties: {
-            title: { type: 'string', description: 'A few words, e.g. "Rest before you react".' },
-            why: { type: 'string', description: '1-2 sentences tying it to their week. Gentle, practical, not a lecture.' },
+            title: str('A few words, e.g. "Rest before you react".'),
+            why: str('1-2 sentences tying it to their week. Gentle, practical, not a lecture.'),
           },
           required: ['title', 'why'],
+          additionalProperties: false,
         },
       },
-      question: { type: 'string', description: 'One open question to carry into next week.' },
+      question: str('One open question to carry into next week. Empty string in crisis mode.'),
     },
-    required: ['mode'],
+    required: ['mode', 'crisis_message', 'week', 'passages', 'psychology', 'focus', 'question'],
+    additionalProperties: false,
   },
 };
 
 const LENS_RULES = {
-  both: 'Include both "passages" (one or two) and "psychology".',
-  scripture: 'Include "passages" (one or two). Do not include "psychology".',
-  psychology: 'Include "psychology". Do not include "passages" and do not mention scripture.',
+  both: 'Fill both "passages" (one or two) and "psychology".',
+  scripture: 'Fill "passages" (one or two). Leave "psychology" fields as empty strings.',
+  psychology: 'Fill "psychology". Leave "passages" as an empty list and do not mention scripture.',
 };
 
 const SAFETY_AND_STYLE = `Safety comes first:
-- If the writing suggests a risk of suicide or self-harm, a wish to hurt someone, abuse or danger happening now, or a medical emergency, set mode to "crisis" and write only "crisis_message". Do not interpret or offer scripture. The app will show crisis lines right below your words.
-- Otherwise set mode to "reflection".
+- If the writing suggests a risk of suicide or self-harm, a wish to hurt someone, abuse or danger happening now, or a medical emergency, set mode to "crisis" and write only "crisis_message"; leave every other field empty. Do not interpret or offer scripture. The app will show crisis lines right below your words.
+- Otherwise set mode to "reflection" and leave "crisis_message" as an empty string.
 
 How to reflect:
 - Never claim to speak for God, and never say God is telling them to do something. Offer passages as lenses to reflect through, not as instructions.
@@ -160,12 +158,47 @@ export function buildWeekMessage(entries) {
   return `This week's journal entries, oldest first:\n${body}`;
 }
 
-/** Build everything needed for one model call. */
+/** Build everything needed for one model call: { format: { name, schema }, system, user }. */
 export function buildRequest({ kind = 'entry', faith, lens, text, entries }) {
   if (kind === 'week') {
-    return { tool: WEEK_TOOL, system: buildWeekSystemPrompt(faith, lens), user: buildWeekMessage(entries) };
+    return { format: WEEK_FORMAT, system: buildWeekSystemPrompt(faith, lens), user: buildWeekMessage(entries) };
   }
-  return { tool: ENTRY_TOOL, system: buildSystemPrompt(faith, lens), user: buildUserMessage(text) };
+  return { format: ENTRY_FORMAT, system: buildSystemPrompt(faith, lens), user: buildUserMessage(text) };
+}
+
+/** Parse the model's JSON text. Returns null when it isn't valid JSON. */
+export function parseJSON(text) {
+  if (typeof text !== 'string') return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const m = /\{[\s\S]*\}/.exec(text); // tolerate stray text around the object
+    try {
+      return m ? JSON.parse(m[0]) : null;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** The Anthropic Messages API request body (shared by the server and bring-your-own Anthropic keys). */
+export function anthropicBody({ model, format, system, user, kind }) {
+  return {
+    model,
+    max_tokens: kind === 'week' ? 8000 : 6000, // covers any thinking plus the reply
+    system,
+    messages: [{ role: 'user', content: user }],
+    output_config: {
+      // Medium effort keeps replies quick; only the Claude 5 family accepts an effort level.
+      ...(/^claude-[a-z]+-5/.test(model) ? { effort: 'medium' } : {}),
+      format: { type: 'json_schema', schema: format.schema },
+    },
+  };
+}
+
+/** Pull the reply text out of an Anthropic Messages API response. */
+export function anthropicText(data) {
+  return (data?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('');
 }
 
 /** Keep only the fields the app knows how to show, as plain strings. Throws on unusable output. */
@@ -185,15 +218,16 @@ export function cleanReflection(r, kind = 'entry') {
     out.happening = s(r.happening);
     if (!out.happening) throw new Error('empty');
   }
-  if (Array.isArray(r.passages) && r.passages.length) {
-    out.passages = r.passages.slice(0, 2).map((p) => ({
+  const passages = Array.isArray(r.passages) ? r.passages.filter((p) => p && typeof p.reference === 'string' && p.reference.trim()) : [];
+  if (passages.length) {
+    out.passages = passages.slice(0, 2).map((p) => ({
       reference: s(p?.reference, 120),
       quote: s(p?.quote, 400),
       translation: s(p?.translation, 120),
       context: s(p?.context, 800),
     }));
   }
-  if (r.psychology && typeof r.psychology === 'object') {
+  if (r.psychology && typeof r.psychology === 'object' && typeof r.psychology.concept === 'string' && r.psychology.concept.trim()) {
     out.psychology = { concept: s(r.psychology.concept, 120), explanation: s(r.psychology.explanation, 800) };
   }
   return out;

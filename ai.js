@@ -8,7 +8,7 @@
 // For the last three, the browser talks to the provider directly: BeStill's server never sees the
 // writing or the key. Keys are kept inside the encrypted journal settings.
 
-import { buildRequest, cleanReflection } from './prompt.js';
+import { anthropicBody, anthropicText, buildRequest, cleanReflection, parseJSON } from './prompt.js';
 import { randomBytes, toB64 } from './crypto.js';
 import { apiUrl } from './config.js';
 
@@ -104,26 +104,19 @@ export async function reflect(ai, payload) {
     return data.reflection;
   }
 
-  const { tool, system, user } = buildRequest({ ...payload, kind });
+  const { format, system, user } = buildRequest({ ...payload, kind });
   const model = ai.model?.trim() || PROVIDERS[ai.provider]?.defaultModel;
-  const maxTokens = kind === 'week' ? 2000 : 1500;
+  const maxTokens = kind === 'week' ? 8000 : 6000;
   let input;
 
   if (ai.provider === 'anthropic') {
     const data = await post(
       'https://api.anthropic.com/v1/messages',
-      { 'x-api-key': ai.key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
-      {
-        model,
-        max_tokens: maxTokens,
-        system,
-        tools: [tool],
-        tool_choice: { type: 'tool', name: tool.name },
-        messages: [{ role: 'user', content: user }],
-      },
+      { 'x-api-key': ai.key, 'anthropic-version': '2026-10-21', 'anthropic-dangerous-direct-browser-access': 'true' },
+      anthropicBody({ model, format, system, user, kind }),
       'Anthropic',
     );
-    input = data.content?.find((c) => c.type === 'tool_use')?.input;
+    input = parseJSON(anthropicText(data));
   } else if (ai.provider === 'openrouter') {
     const data = await post(
       'https://openrouter.ai/api/v1/chat/completions',
@@ -135,12 +128,11 @@ export async function reflect(ai, payload) {
           { role: 'system', content: system },
           { role: 'user', content: user },
         ],
-        tools: [{ type: 'function', function: { name: tool.name, description: tool.description, parameters: tool.input_schema } }],
-        tool_choice: { type: 'function', function: { name: tool.name } },
+        response_format: { type: 'json_schema', json_schema: { name: format.name, strict: true, schema: format.schema } },
       },
       'OpenRouter',
     );
-    input = parseArgs(data.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments);
+    input = parseJSON(data.choices?.[0]?.message?.content);
   } else if (ai.provider === 'openai') {
     const data = await post(
       'https://api.openai.com/v1/responses',
@@ -149,13 +141,18 @@ export async function reflect(ai, payload) {
         model,
         instructions: system,
         input: user,
-        max_output_tokens: maxTokens * 2,
-        tools: [{ type: 'function', name: tool.name, description: tool.description, parameters: tool.input_schema }],
-        tool_choice: { type: 'function', name: tool.name },
+        max_output_tokens: maxTokens,
+        text: { format: { type: 'json_schema', name: format.name, strict: true, schema: format.schema } },
       },
       'OpenAI',
     );
-    input = parseArgs(data.output?.find((o) => o.type === 'function_call')?.arguments);
+    const text = (data.output || [])
+      .filter((o) => o.type === 'message')
+      .flatMap((o) => o.content || [])
+      .filter((c) => c.type === 'output_text')
+      .map((c) => c.text)
+      .join('');
+    input = parseJSON(text);
   } else {
     throw new ReflectError('Pick an AI for reflections in Settings.');
   }
@@ -164,14 +161,6 @@ export async function reflect(ai, payload) {
     return cleanReflection(input, kind);
   } catch {
     throw new ReflectError('The reflection came back garbled. Your writing is saved; try again.');
-  }
-}
-
-function parseArgs(s) {
-  try {
-    return typeof s === 'string' ? JSON.parse(s) : s;
-  } catch {
-    return null;
   }
 }
 
