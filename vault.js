@@ -144,7 +144,18 @@ export function validateBackup(text) {
 export async function checkBackup(text, passcode) {
   const v = validateBackup(text);
   const key = await openLock(v.outer, passcode);
-  await openJSON(key, v.settings, 'settings');
+  // Decrypt everything the passcode can open before anything on the device is replaced.
+  // (Sealed entries' inner layer needs the second passphrase and can't be checked here.)
+  try {
+    const settings = await openJSON(key, v.settings, 'settings');
+    if (!settings || typeof settings !== 'object') throw new Error();
+    for (const box of v.entries) {
+      const p = await openJSON(key, box, 'entry:' + box.id);
+      if (!p || typeof p.created !== 'string') throw new Error();
+    }
+  } catch {
+    throw new Error('This backup is damaged, so it can’t be restored. Your current journal hasn’t been changed.');
+  }
   return v;
 }
 
@@ -276,7 +287,19 @@ export class Session {
 
   async unlockInner(passphrase) {
     if (!this.vault.inner) throw new Error('No second lock is set.');
-    const key = await openLock(this.vault.inner, passphrase); // throws BadPasscodeError
+    // Slow down repeated guesses at the second lock (never wipes anything).
+    const wait = (this.innerUntil || 0) - Date.now();
+    if (wait > 0) throw new Error(`Too many tries. Wait ${Math.ceil(wait / 1000)}s.`);
+    let key;
+    try {
+      key = await openLock(this.vault.inner, passphrase);
+    } catch (e) {
+      this.innerFails = (this.innerFails || 0) + 1;
+      if (this.innerFails >= 3) this.innerUntil = Date.now() + Math.min(15 * 60e3, 15e3 * 2 ** (this.innerFails - 3));
+      throw e;
+    }
+    this.innerFails = 0;
+    this.innerUntil = 0;
     this.innerKey = key;
     for (const e of this.entries) {
       if (e.sealed && e.locked) {

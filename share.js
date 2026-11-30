@@ -127,7 +127,8 @@ export async function sendReply(link, creds, { name, text }) {
 
 /**
  * For the writer. Returns { status: 'waiting' | 'gone' | 'locked' } or { status: 'replied', reply }.
- * A collected or locked share is deleted from the server straight away.
+ * This only reads. The caller saves the reply into the journal first, then calls stopSharing()
+ * to delete the server copy, so a reply can't be lost between the two steps.
  */
 export async function collectReply(share) {
   let data;
@@ -137,16 +138,13 @@ export async function collectReply(share) {
     if (e.status === 404) return { status: 'gone' };
     throw e;
   }
-  if (data.locked) {
-    await stopSharing(share).catch(() => {});
-    return { status: 'locked' };
-  }
+  if (data.locked) return { status: 'locked' };
   if (!data.reply) return { status: 'waiting' };
   const reply = await openJSON(await importKey(share.key), data.reply, 'share:reply');
-  await stopSharing(share).catch(() => {});
   return { status: 'replied', reply };
 }
 
+/** Delete the server copy (after a reply is saved, or to stop sharing). */
 export async function stopSharing(share) {
   return call('DELETE', `api/share/${share.id}`, { token: share.token });
 }

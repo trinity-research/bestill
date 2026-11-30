@@ -675,7 +675,7 @@ VIEWS.entry = ({ id }) => {
   if (e.locked) return VIEWS.innerUnlock({ then: { name: 'entry', params: { id } } });
   const isWeek = e.kind === 'week';
   if (e.replies?.some((r) => !r.seen)) session.updateEntry(id, { replies: e.replies.map((r) => ({ ...r, seen: true })) });
-  if (activeShares(e).length) setTimeout(() => checkShares(id), 0);
+  if ((e.shares || []).length) setTimeout(() => checkShares(id), 0);
 
   let reflectionNode;
   if (pending.has(id)) {
@@ -1077,70 +1077,94 @@ VIEWS.removeInner = () => {
 
 // ---- Sharing for another perspective -----------------------------------------------
 
-const activeShares = (e) => (e.shares || []).filter((s) => s.expires > Date.now());
+const activeShares = (e) => (e.shares || []).filter((s) => s.expires > Date.now() && !s.collected);
 
-/** Collect any replies waiting on the server. Runs after unlock and when an entry is opened. */
+/**
+ * Collect replies and notes waiting on the server. Runs after unlock and when an entry is opened.
+ * Order matters: a reply is saved into the encrypted journal first, and only then is the server copy
+ * deleted (ack). If anything is interrupted, the next run finds it again and the share id prevents
+ * a duplicate.
+ */
 let checking = false;
 async function checkShares(onlyId) {
   if (!session || checking) return;
   checking = true;
   const s = session;
   let changed = false;
+  const now = () => new Date().toISOString();
   try {
     for (const e of s.entries) {
       if (e.locked || !e.shares?.length || (onlyId && e.id !== onlyId)) continue;
-      const keep = [];
+      let shares = e.shares.map((x) => ({ ...x }));
       const replies = [...(e.replies || [])];
-      for (const sh of e.shares) {
-        if (sh.expires <= Date.now()) { changed = true; continue; }
+      let dirty = false;
+      for (const sh of shares) {
+        if (sh.collected) continue;
+        if (sh.expires <= Date.now()) { sh.drop = true; dirty = true; continue; }
+        let r;
         try {
-          const r = await collectReply(sh);
-          if (r.status === 'waiting') keep.push(sh);
-          else {
-            changed = true;
-            if (r.status === 'replied') {
-              replies.push({ name: String(r.reply.name || '').slice(0, 60), text: String(r.reply.text || '').slice(0, 4000), received: new Date().toISOString(), seen: false, hidden: false });
-            } else if (r.status === 'locked') {
-              replies.push({ system: true, text: `The link you shared${sh.to ? ` with ${sh.to}` : ''} was locked after too many wrong phrases. Nobody read it. You can share again if you’d like.`, received: new Date().toISOString(), seen: false });
-            }
-          }
+          r = await collectReply(sh);
         } catch {
-          keep.push(sh); // offline or server hiccup: try again next time
+          continue; // offline or server hiccup: try again next time
         }
+        if (r.status === 'waiting') continue;
+        dirty = true;
+        if (r.status === 'gone') { sh.drop = true; continue; }
+        if (!replies.some((x) => x.shareId === sh.id)) {
+          replies.push(r.status === 'replied'
+            ? { shareId: sh.id, name: String(r.reply.name || '').slice(0, 60), text: String(r.reply.text || '').slice(0, 4000), received: now(), seen: false, hidden: false }
+            : { shareId: sh.id, system: true, text: `The link you shared${sh.to ? ` with ${sh.to}` : ''} was locked after too many wrong phrases. Nobody read it. You can share again if you’d like.`, received: now(), seen: false });
+        }
+        sh.collected = true;
       }
-      if (keep.length !== e.shares.length) {
+      if (dirty) {
         if (session !== s) return;
-        await s.updateEntry(e.id, { shares: keep, replies });
+        shares = shares.filter((x) => !x.drop);
+        await s.updateEntry(e.id, { shares, replies }); // 1. saved locally first
+        changed = true;
       }
+      // 2. then delete the server copies of anything collected (now or in an earlier, interrupted run)
+      const acked = [];
+      for (const sh of shares.filter((x) => x.collected)) {
+        try { await stopSharing(sh); acked.push(sh.id); } catch { /* retry next time */ }
+      }
+      if (acked.length && session === s) await s.updateEntry(e.id, { shares: shares.filter((x) => !acked.includes(x.id)) });
     }
-    // Notes for hard days from people we asked
-    const list = s.settings.people || [];
-    let peopleChanged = false;
-    const updated = [];
-    for (const p of list) {
-      if (!p.requests?.length) { updated.push(p); continue; }
-      const keep = [];
-      const notes = [...(p.notes || [])];
+
+    // Notes for hard days from people we asked: same save-then-delete order.
+    let people = (s.settings.people || []).map((p) => ({ ...p, requests: (p.requests || []).map((r) => ({ ...r })), notes: [...(p.notes || [])] }));
+    let dirty = false;
+    for (const p of people) {
       for (const r of p.requests) {
-        if (r.expires <= Date.now()) { peopleChanged = true; continue; }
+        if (r.collected) continue;
+        if (r.expires <= Date.now()) { r.drop = true; dirty = true; continue; }
+        let res;
         try {
-          const res = await collectReply(r);
-          if (res.status === 'waiting') keep.push(r);
-          else {
-            peopleChanged = true;
-            if (res.status === 'replied') {
-              notes.push({ text: String(res.reply.text || '').slice(0, 4000), from: String(res.reply.name || '').slice(0, 60), received: new Date().toISOString(), seen: false });
-            }
-          }
+          res = await collectReply(r);
         } catch {
-          keep.push(r);
+          continue;
         }
+        if (res.status === 'waiting') continue;
+        dirty = true;
+        if (res.status === 'replied' && !p.notes.some((n) => n.requestId === r.id)) {
+          p.notes.push({ requestId: r.id, text: String(res.reply.text || '').slice(0, 4000), from: String(res.reply.name || '').slice(0, 60), received: now(), seen: false });
+        }
+        if (res.status === 'gone') r.drop = true;
+        else r.collected = true;
       }
-      updated.push({ ...p, requests: keep, notes });
+      p.requests = p.requests.filter((r) => !r.drop);
     }
-    if (peopleChanged && session === s) {
-      await s.saveSettings({ people: updated });
+    if (dirty && session === s) {
+      await s.saveSettings({ people });
       changed = true;
+    }
+    const acked = [];
+    for (const p of people) for (const r of p.requests.filter((x) => x.collected)) {
+      try { await stopSharing(r); acked.push(r.id); } catch { /* retry next time */ }
+    }
+    if (acked.length && session === s) {
+      people = people.map((p) => ({ ...p, requests: p.requests.filter((r) => !acked.includes(r.id)) }));
+      await s.saveSettings({ people });
     }
   } finally {
     checking = false;
@@ -1440,7 +1464,12 @@ const QUESTIONS = {
 const CHECK_IN_DAYS = 7;
 
 const people = () => session.settings.people || [];
-const cleanPhone = (p) => String(p || '').replace(/[^\d+]/g, '').slice(0, 20);
+/** Digits only, with at most one leading +. Only this ever goes into a tel: or sms: link. */
+const cleanPhone = (p) => {
+  const raw = String(p || '').trim();
+  const digits = raw.replace(/\D/g, '').slice(0, 15);
+  return digits.length >= 3 ? (raw.startsWith('+') ? '+' : '') + digits : '';
+};
 const savePeople = (list) => session.saveSettings({ people: list });
 
 function contactButtons(p, textBody) {
@@ -1544,9 +1573,9 @@ VIEWS.person = ({ id }) => {
   const p = people().find((x) => x.id === id);
   if (!p) return VIEWS.people();
   if (p.notes?.some((n) => !n.seen)) savePeople(people().map((x) => (x.id === id ? { ...x, notes: x.notes.map((n) => ({ ...n, seen: true })) } : x)));
-  if ((p.requests || []).some((r) => r.expires > Date.now())) setTimeout(() => checkShares(), 0);
+  if ((p.requests || []).some((r) => r.expires > Date.now() || r.collected)) setTimeout(() => checkShares(), 0);
   const answered = QUESTIONS[p.kind].filter(([key]) => p.answers?.[key]);
-  const liveRequests = (p.requests || []).filter((r) => r.expires > Date.now());
+  const liveRequests = (p.requests || []).filter((r) => r.expires > Date.now() && !r.collected);
 
   let confirmRemove = false;
   const removeBtn = h('button', { class: 'ghost danger', onclick: async () => {
