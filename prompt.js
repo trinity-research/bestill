@@ -166,18 +166,14 @@ export function buildRequest({ kind = 'entry', faith, lens, text, entries }) {
   return { format: ENTRY_FORMAT, system: buildSystemPrompt(faith, lens), user: buildUserMessage(text) };
 }
 
-/** Parse the model's JSON text. Returns null when it isn't valid JSON. */
+/** Parse the model's JSON text. Fails closed: anything that isn't exactly one JSON object returns null. */
 export function parseJSON(text) {
-  if (typeof text !== 'string') return null;
+  if (typeof text !== 'string' || text.length > 32000) return null;
   try {
-    return JSON.parse(text);
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : null;
   } catch {
-    const m = /\{[\s\S]*\}/.exec(text); // tolerate stray text around the object
-    try {
-      return m ? JSON.parse(m[0]) : null;
-    } catch {
-      return null;
-    }
+    return null;
   }
 }
 

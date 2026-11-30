@@ -107,22 +107,50 @@ function lockedForm(id, outerPayload) {
   return { id, created: outerPayload.created, sealed: true, locked: true, _inner: outerPayload.inner };
 }
 
+const MAX_BACKUP_CHARS = 25_000_000;
+const isB64 = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && /^[A-Za-z0-9+/=]+$/.test(v);
+const validLock = (r) =>
+  r && typeof r === 'object' && r.kdf === 'PBKDF2-SHA256' &&
+  Number.isInteger(r.iterations) && r.iterations >= 1_000 && r.iterations <= 10_000_000 &&
+  isB64(r.salt, 64) && isB64(r.iv, 32) && isB64(r.wrapped, 128);
+const validBox = (b) => b && typeof b === 'object' && isB64(b.iv, 32) && isB64(b.ct, 10_000_000);
+
+/** Check a backup file's structure. Throws with a friendly message if it isn't a valid BeStill backup. */
 export function validateBackup(text) {
+  const bad = () => new Error('That file is not a BeStill backup.');
+  if (typeof text !== 'string' || text.length > MAX_BACKUP_CHARS) throw bad();
   let v;
   try {
     v = JSON.parse(text);
   } catch {
-    throw new Error('That file is not a BeStill backup.');
+    throw bad();
   }
   const ok =
-    v && v.app === 'still' && v.v === 1 && v.outer?.wrapped && v.settings?.ct && Array.isArray(v.entries);
-  if (!ok) throw new Error('That file is not a BeStill backup.');
+    v && v.app === 'still' && v.v === 1 &&
+    validLock(v.outer) && (v.inner === null || validLock(v.inner)) &&
+    validBox(v.settings) && Array.isArray(v.entries) && v.entries.length <= 100_000 &&
+    v.entries.every((e) => validBox(e) && typeof e.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(e.id)) &&
+    new Set(v.entries.map((e) => e.id)).size === v.entries.length;
+  if (!ok) throw bad();
+  // Rebuild with only known fields.
+  return {
+    app: 'still', v: 1, outer: v.outer, inner: v.inner, wipeAfterFailures: !!v.wipeAfterFailures,
+    settings: { iv: v.settings.iv, ct: v.settings.ct },
+    entries: v.entries.map((e) => ({ id: e.id, iv: e.iv, ct: e.ct })),
+  };
+}
+
+/** Prove the passcode opens a backup before it replaces anything. Throws BadPasscodeError if not. */
+export async function checkBackup(text, passcode) {
+  const v = validateBackup(text);
+  const key = await openLock(v.outer, passcode);
+  await openJSON(key, v.settings, 'settings');
   return v;
 }
 
+/** Replace this device's journal with a backup that has already been checked. */
 export function importBackup(storage, text) {
-  const v = validateBackup(text);
-  writeVault(storage, v);
+  writeVault(storage, validateBackup(text));
   clearFailures(storage);
 }
 

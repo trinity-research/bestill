@@ -64,7 +64,11 @@ export async function createLock(passcode, iterations = KDF_ITERATIONS) {
     'decrypt',
   ]);
   const record = await wrapWithPasscode(dataKey, passcode, iterations);
-  return { record, key: dataKey };
+  // Keep only a non-extractable copy in memory from here on.
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', dataKey));
+  const key = await crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  raw.fill(0);
+  return { record, key };
 }
 
 async function wrapWithPasscode(extractableKey, passcode, iterations = KDF_ITERATIONS) {

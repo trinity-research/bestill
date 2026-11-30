@@ -24,7 +24,9 @@ import {
   createVault,
   eraseVault,
   hasVault,
+  checkBackup,
   importBackup,
+  validateBackup,
   readVault,
   recordFailure,
   unlockVault,
@@ -146,6 +148,15 @@ function passField(id, labelText, autocomplete, extra = {}) {
   );
 }
 
+const COMMON_PASSCODES = ['password', 'password1', '12345678', '123456789', '1234567890', 'qwertyui', 'qwerty123', 'iloveyou', 'abcdefgh', 'jesus123', 'godisgood', 'letmein1'];
+/** New passcodes must hold up against offline guessing: 8+ characters, not just numbers, not a common one. */
+function passcodeProblem(p) {
+  if (p.length < 8) return 'Use at least 8 characters. A short phrase like “porch light at dusk” works well.';
+  if (/^\d+$/.test(p)) return 'Numbers alone are too easy to guess. Use a short phrase instead.';
+  if (/^(.)\1+$/.test(p) || COMMON_PASSCODES.includes(p.toLowerCase())) return 'That one is too common. Try a short phrase only you would think of.';
+  return null;
+}
+
 const val = (id) => document.getElementById(id)?.value ?? '';
 const setError = (msg, id = 'err') => {
   const el = document.getElementById(id);
@@ -211,7 +222,7 @@ VIEWS.setup = ({ step }) => {
       topbar(),
       h('div', { class: 'steps' }, 'Step 1 of 3'),
       h('h2', {}, 'Choose a passcode'),
-      h('p', { class: 'muted' }, 'This locks and encrypts your journal. A short phrase is much stronger than a number.'),
+      h('p', { class: 'muted' }, 'This locks and encrypts your journal. Use a short phrase only you would think of, at least 8 characters. Numbers alone aren’t allowed, because they’re too easy to guess.'),
       h('div', { class: 'stack' },
         passField('p1', 'Passcode', 'new-password', { 'data-autofocus': true }),
         passField('p2', 'Type it again', 'new-password'),
@@ -224,7 +235,8 @@ VIEWS.setup = ({ step }) => {
           class: 'primary block',
           onclick: () => {
             const a = val('p1'), b = val('p2');
-            if (a.length < 6) return setError('Use at least 6 characters.');
+            const weak = passcodeProblem(a);
+            if (weak) return setError(weak);
             if (a !== b) return setError('Those two don’t match.');
             if (!document.getElementById('ack').checked) return setError('Please confirm you understand there is no reset.');
             setupTemp.passcode = a;
@@ -284,7 +296,7 @@ VIEWS.setup = ({ step }) => {
         class: 'primary block',
         onclick: (e) => {
           const a = val('i1'), b = val('i2');
-          if (a.length < 6) return setError('Use at least 6 characters.');
+          { const weak = passcodeProblem(a); if (weak) return setError(weak); }
           if (a !== b) return setError('Those two don’t match.');
           if (a === setupTemp.passcode) return setError('Use something different from your journal passcode.');
           finish(e.currentTarget, a);
@@ -377,6 +389,8 @@ function eraseControls(after) {
   );
 }
 
+let pendingRestore = null; // backup file text waiting for its passcode
+
 function restoreButton(label) {
   const input = h('input', {
     type: 'file',
@@ -386,11 +400,11 @@ function restoreButton(label) {
       const file = input.files?.[0];
       if (!file) return;
       try {
-        if (hasVault(storage) && !confirm('Replace the journal on this device with this backup?')) return;
-        importBackup(storage, await file.text());
-        session?.lock();
-        session = null;
-        show('lock', { notice: 'Backup restored. Enter the passcode it was made with.' });
+        if (file.size > 25_000_000) throw new Error('That file is too large to be a BeStill backup.');
+        const text = await file.text();
+        checkBackupShape(text);
+        pendingRestore = text;
+        show('restore');
       } catch (e) {
         alert(e.message);
       }
@@ -398,6 +412,38 @@ function restoreButton(label) {
   });
   return h('div', {}, input, h('button', { class: 'block', onclick: () => input.click() }, label));
 }
+
+const checkBackupShape = (text) => validateBackup(text); // throws a friendly error if it isn't a BeStill backup
+
+VIEWS.restore = () => {
+  if (!pendingRestore) return VIEWS.welcome();
+  const btn = h('button', { class: 'primary block', type: 'submit' }, 'Restore');
+  return [
+    topbar(h('button', { class: 'ghost', onclick: () => { pendingRestore = null; boot(); } }, '← Cancel')),
+    h('h2', {}, 'Restore a backup'),
+    h('p', { class: 'muted' }, 'Enter the passcode this backup was made with. Nothing on this device changes until the passcode is confirmed.'),
+    hasVault(storage) ? h('div', { class: 'card warn small' }, 'This replaces the journal currently on this device. Make a backup of it first if you want to keep it.') : null,
+    h('form', { class: 'stack', style: 'margin-top:14px', onsubmit: async (ev) => {
+      ev.preventDefault();
+      await busy(btn, 'Checking…', async () => {
+        try {
+          await checkBackup(pendingRestore, val('rp'));
+        } catch (e) {
+          return setError(e instanceof BadPasscodeError ? 'That passcode doesn’t open this backup.' : e.message);
+        }
+        importBackup(storage, pendingRestore);
+        pendingRestore = null;
+        session?.lock();
+        session = await unlockVault(storage, val('rp'));
+        afterUnlock();
+      });
+    } },
+      passField('rp', 'Backup passcode', 'current-password', { 'data-autofocus': true }),
+      h('div', { class: 'error', id: 'err' }),
+      btn,
+    ),
+  ];
+};
 
 VIEWS.home = () => {
   const entries = session.list();
@@ -431,8 +477,14 @@ VIEWS.home = () => {
     entries.length
       ? h('ul', { class: 'entry-list' }, entries.map((e) => h('li', {}, entryItem(e))))
       : h('p', { class: 'muted center' }, 'Nothing here yet. Whatever is on your mind is a fine place to start.'),
+    helpLink(),
   ];
 };
+
+function helpLink() {
+  return h('p', { class: 'small center', style: 'margin-top:28px' },
+    h('a', { href: '#', onclick: (e) => { e.preventDefault(); show('crisis', { standalone: !session }); } }, 'Need help right now?'));
+}
 
 const WEEK_MS = 7 * 24 * 3600e3;
 
@@ -525,6 +577,7 @@ VIEWS.write = () => {
         `Sends this one entry to ${providerName()} to write a reply.`,
         hosted ? ` ${left} of ${FREE_PER_WEEK} left this week.` : ''),
     ),
+    helpLink(),
   ];
 };
 
@@ -801,7 +854,7 @@ VIEWS.ai = ({ notice } = {}) => {
     topbar(back('settings', '← Settings')),
     h('h2', {}, 'AI for reflections'),
     notice ? h('div', { class: 'card soft' }, notice) : null,
-    h('p', { class: 'muted' }, 'Writing and saving never leave this device. When you tap Reflect, that entry goes to the AI you pick here. With your own account, it goes straight from this device to that provider; BeStill’s server never sees it. Your key is encrypted inside your journal.'),
+    h('p', { class: 'muted' }, 'Writing and saving never leave this device. When you tap Reflect, that entry goes to the AI you pick here. With your own account, it goes straight from this device to that provider; BeStill’s server never sees it. Your key is encrypted inside your journal, but the app can use it while your journal is open, so give it a monthly spending limit at your provider.'),
     body,
   ];
 };
@@ -950,7 +1003,7 @@ VIEWS.changePasscode = () => {
     h('form', { class: 'stack', onsubmit: async (ev) => {
       ev.preventDefault();
       const a = val('n1'), b = val('n2');
-      if (a.length < 6) return setError('Use at least 6 characters.');
+      { const weak = passcodeProblem(a); if (weak) return setError(weak); }
       if (a !== b) return setError('The new passcodes don’t match.');
       await busy(btn, 'Changing…', async () => {
         try {
@@ -979,7 +1032,7 @@ VIEWS.addInner = () => {
     h('form', { class: 'stack', onsubmit: async (ev) => {
       ev.preventDefault();
       const a = val('i1'), b = val('i2');
-      if (a.length < 6) return setError('Use at least 6 characters.');
+      { const weak = passcodeProblem(a); if (weak) return setError(weak); }
       if (a !== b) return setError('Those two don’t match.');
       await busy(btn, 'Adding…', async () => {
         try {
@@ -1246,7 +1299,7 @@ VIEWS.shareLink = ({ id, shareId }) => {
 };
 
 VIEWS.shared = ({ link, creds, state }) => {
-  const leave = () => { history.replaceState(null, '', location.pathname); boot(); };
+  const leave = () => { sessionStorage.removeItem(SHARE_SLOT); history.replaceState(null, '', location.pathname); boot(); };
   const frame = (...kids) => [
     h('header', { class: 'topbar' }, h('div', { class: 'brand' }, logo(), 'BeStill'), h('div', { class: 'spacer' })),
     ...kids,
@@ -1677,8 +1730,17 @@ async function afterUnlock() {
   }
 }
 
+const SHARE_SLOT = 'bestill.openShare';
 function boot() {
-  const shared = parseShareHash();
+  // Move a share link's key out of the address bar (and browser history) right away.
+  let shared = parseShareHash();
+  if (shared) {
+    sessionStorage.setItem(SHARE_SLOT, location.hash);
+    history.replaceState(null, '', location.pathname + location.search);
+  } else {
+    const kept = sessionStorage.getItem(SHARE_SLOT);
+    shared = kept ? parseShareHash(kept) : null;
+  }
   if (shared) return show('shared', { link: shared });
   if (session) return show('home');
   show(hasVault(storage) ? 'lock' : 'welcome');
